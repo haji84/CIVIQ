@@ -53,6 +53,7 @@ class Shift:
     day_kind: str
     night_kind: str
     source: str
+    day_station: str = ""
 
     @property
     def cycle_start(self):
@@ -75,7 +76,7 @@ def at(day, hour, minute=0):
     return datetime.combine(day, time(hour, minute), JST)
 
 
-def make_shift(name, day, raw, source=""):
+def make_shift(name, day, raw, source="", day_station=""):
     marker = shift_marker(raw)
     if raw is UNAVAILABLE:
         marker = "数式の値を取得できません"
@@ -92,7 +93,7 @@ def make_shift(name, day, raw, source=""):
     else:
         daytime = SHIFT_CODES.get(marker, UNKNOWN)
         nighttime = OFF if daytime == DAY_SHIFT else daytime
-    return Shift(compact(name), name, day, marker, daytime, nighttime, source)
+    return Shift(compact(name), name, day, marker, daytime, nighttime, source, day_station)
 
 
 @dataclass
@@ -125,6 +126,7 @@ def read_roster(path):
             if not month:
                 continue
             rows = dict(book.rows(sheet, {"B", *DAY_COLUMNS}, last_row=36))
+            day_station = station_name(rows.get(1, {}).get("Q"))
             primary = _month_days(book, sheet, rows.get(4, {}), int(month[1]))
             if 21 in rows:
                 secondary = _month_days(book, sheet, rows[21], int(month[1]))
@@ -139,7 +141,7 @@ def read_roster(path):
                     continue
                 for column, day in primary.items():
                     source = f"{sheet}!{column}{number}"
-                    shift = make_shift(name, day, row.get(column), source)
+                    shift = make_shift(name, day, row.get(column), source, day_station)
                     key = (shift.person, day)
                     if key in shifts:
                         raise WorkbookError(f"「{sheet}」に同じ氏名が複数あります。B{number}と名簿を確認してください。")

@@ -2,19 +2,21 @@
 
 import os
 import tempfile
+import re
 from itertools import count
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from .attendance import RULE_LABEL
-from .workbook import WorkbookError
+from .workbook import WorkbookError, private_path
 
 MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PACKAGE = "http://schemas.openxmlformats.org/package/2006/relationships"
 TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
 MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+CONTROL_CHARS = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F]")
 SUMMARY_HEADERS = ("職員", "時間外候補（分）", "月丸め後（時間）", "夜間手当候補（分）", "深夜活動（分）", "深夜勤務回数")
 DAILY_HEADERS = (
     "勤務日", "職員", "勤務記号", "時間外候補（分）", "20:30～5:00（分）",
@@ -102,7 +104,7 @@ def _table(headers, rows, widths):
                 cell.set("t", "inlineStr")
                 content = ET.SubElement(ET.SubElement(cell, "is"), "t")
                 content.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-                content.text = str(value)[:32767]
+                content.text = CONTROL_CHARS.sub(" ", str(value))[:32767]
     ET.SubElement(sheet, "autoFilter", ref=f"A1:{_column(len(headers))}{len(rows) + 1}")
     ET.SubElement(sheet, "pageMargins", left="0.3", right="0.3", top="0.4", bottom="0.4", header="0.15", footer="0.15")
     ET.SubElement(sheet, "pageSetup", paperSize="9", orientation="landscape", fitToWidth="1", fitToHeight="0")
@@ -163,25 +165,32 @@ def write_tables(destination, sheets):
 
 def save_review(month, path, input_paths):
     """Publish a fresh review file atomically, outside the public checkout."""
-    path = Path(path).resolve()
-    checkout = Path(__file__).resolve().parents[1]
-    if path.suffix.lower() != ".xlsx":
-        raise WorkbookError("照合用Excelの拡張子は .xlsx を選んでください。")
-    if path.is_relative_to(checkout) or any((parent / ".git").exists() for parent in path.parents):
-        raise WorkbookError("照合結果は、Gitの作業フォルダの外に保存してください。")
-    if path in {Path(source).resolve() for source in input_paths if source}:
-        raise WorkbookError("入力の原本と別のファイル名で保存してください。")
     tables = (
         ("月次集計", SUMMARY_HEADERS, summary_rows(month), (20, 22, 22, 24, 20, 20)),
         ("当務内訳", DAILY_HEADERS, daily_rows(month), (15, 18, 18, 22, 22, 17, 30, 24, 20, 65, 24, 55)),
         ("要確認", REVIEW_HEADERS, review_rows(month), (20, 20, 70, 55)),
         ("入力と算出条件", ("項目", "内容", "根拠・照合情報"), _conditions(month), (29, 72, 96)),
     )
+    return save_workbook(path, input_paths, tables)
+
+
+def save_workbook(path, input_paths, tables):
+    """Save a new Excel file; retain existing files even when the names match."""
+    return save_new_excel(path, input_paths, lambda handle: write_tables(handle, tables))
+
+
+def save_new_excel(path, input_paths, write):
+    """Publish a workbook made by a writer without replacing an existing file."""
+    path = private_path(path)
+    if path.suffix.lower() != ".xlsx":
+        raise WorkbookError("Excelの拡張子は .xlsx を選んでください。")
+    if path in {Path(source).resolve() for source in input_paths if source}:
+        raise WorkbookError("入力の原本と別のファイル名で保存してください。")
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".civiq-", suffix=".tmp", delete=False) as handle:
             temporary = Path(handle.name)
-            write_tables(handle, tables)
+            write(handle)
         for number in count(1):
             candidate = path if number == 1 else path.with_name(f"{path.stem}_{number}{path.suffix}")
             try:

@@ -11,6 +11,7 @@ from tkinter import filedialog, ttk
 
 from .attendance import calculate_month, load_inputs
 from .attendance_report import daily_rows, review_rows, save_review, summary_rows
+from .journal_ui import JournalWindow
 from .workbook import WorkbookError
 
 BG, INK, MUTED, ACCENT = "#F0F4F4", "#172C33", "#435A63", "#17565A"
@@ -39,6 +40,7 @@ class AttendanceWindow:
         self.settings = read_settings(settings_path)
         self.paths = [self.settings.get(key, "") for key in ("roster", "dispatch", "log")]
         self.current = self.inputs = None
+        self.journal_window = None
         self.busy = False
         self.pending = queue.SimpleQueue()
         self.files = [tk.StringVar() for _ in self.paths]
@@ -46,7 +48,7 @@ class AttendanceWindow:
         self.status = tk.StringVar(value="勤務実績と夜間出動のExcelを選ぶと、この画面に結果が表示されます。")
         self._build()
         self._show_files()
-        if all(self.paths[:2]):
+        if self._can_refresh():
             if all(Path(name).is_file() for name in self.paths if name):
                 self.root.after_idle(self.refresh)
             else:
@@ -81,23 +83,29 @@ class AttendanceWindow:
 
         content = ttk.Frame(root, padding=(28, 20))
         content.pack(fill="both", expand=True)
-        ttk.Label(content, text="CIVIQ", style="Input.TLabel").pack(anchor="w")
+        toolbar = ttk.Frame(content)
+        toolbar.pack(fill="x")
+        ttk.Label(toolbar, text="CIVIQ", style="Input.TLabel").pack(side="left")
+        ttk.Button(toolbar, text="勤務日誌を作る", style="Primary.TButton", command=self.open_journal).pack(side="right")
         ttk.Label(content, text="勤務・出動 月次集計", style="Title.TLabel").pack(anchor="w", pady=(1, 16))
 
         files = ttk.Frame(content)
         files.pack(fill="x", pady=(0, 12))
         files.columnconfigure(1, weight=1)
         self.file_buttons = []
-        for i, title in enumerate(("勤務実績", "夜間出動")):
+        for i, title in enumerate(("勤務表・勤務実績", "夜間出動")):
             ttk.Label(files, text=title, style="Input.TLabel").grid(row=i, column=0, sticky="w", pady=2)
             ttk.Label(files, textvariable=self.files[i]).grid(row=i, column=1, padx=14, sticky="w")
             button = ttk.Button(files, text="ファイルを選ぶ", command=lambda n=i: self.choose(n))
             button.grid(row=i, column=2, sticky="e", pady=2)
             self.file_buttons.append(button)
+        self.clear_dispatch = ttk.Button(files, text="外す", command=lambda: self.remove_input(1))
+        self.clear_dispatch.grid(row=1, column=3, sticky="e", padx=(5, 0))
+        self.file_buttons.append(self.clear_dispatch)
         self.log_button = ttk.Button(files, text="勤務日誌を追加（任意）", command=lambda: self.choose(2))
         self.log_button.grid(row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
         self.file_buttons.append(self.log_button)
-        self.clear_log = ttk.Button(files, text="日誌を外す", command=self.remove_log)
+        self.clear_log = ttk.Button(files, text="日誌を外す", command=lambda: self.remove_input(2))
         self.clear_log.grid(row=2, column=2, sticky="e", pady=(5, 0))
         self.file_buttons.append(self.clear_log)
 
@@ -156,7 +164,24 @@ class AttendanceWindow:
         else:
             self.log_button.configure(text="勤務日誌を追加（任意）")
             self.clear_log.grid_remove()
-        self.refresh_button.configure(state="normal" if all(self.paths[:2]) and not self.busy else "disabled")
+        if self.paths[1]:
+            self.clear_dispatch.grid()
+        else:
+            self.clear_dispatch.grid_remove()
+        self.refresh_button.configure(state="normal" if self._can_refresh() and not self.busy else "disabled")
+
+    def _can_refresh(self):
+        return bool(self.paths[0] and (self.paths[1] or self.paths[2] or self.settings.get("journal_folder")))
+
+    def open_journal(self):
+        if self.journal_window is not None and self.journal_window.root.winfo_exists():
+            self.journal_window.root.lift()
+            return
+        if not self.paths[0]:
+            self.choose(0)
+            if not self.paths[0]:
+                return
+        self.journal_window = JournalWindow(self)
 
     def choose(self, index):
         if self.busy:
@@ -165,22 +190,34 @@ class AttendanceWindow:
         initialdir = str(Path(prior).parent) if prior and Path(prior).parent.is_dir() else ""
         file = filedialog.askopenfilename(
             parent=self.root, initialdir=initialdir,
-            title=("勤務実績を選ぶ", "夜間出動を選ぶ", "勤務日誌JSONを選ぶ")[index],
+            title=("勤務表・勤務実績を選ぶ", "夜間出動を選ぶ", "勤務日誌JSONを選ぶ")[index],
             filetypes=[("勤務日誌 JSON", "*.json")] if index == 2 else FILE_TYPES,
         )
         if file:
             self.paths[index] = file
+            self.inputs = None
             self._show_files()
+            self.settings.update(dict(zip(("roster", "dispatch", "log"), self.paths)))
+            self._remember()
             self.refresh()
 
-    def remove_log(self):
+    def remove_input(self, index):
         if not self.busy:
-            self.paths[2] = ""
+            self.paths[index] = ""
+            self.settings[("roster", "dispatch", "log")[index]] = ""
+            self._remember()
             self._show_files()
             self.refresh()
 
     def refresh(self):
-        if self.busy or not all(self.paths[:2]):
+        if self.busy:
+            return
+        if not self._can_refresh():
+            self.current = self.inputs = None
+            self._clear_results()
+            self.period.set("")
+            self.month_select.configure(values=(), state="disabled")
+            self.save_button.configure(state="disabled")
             return
         previous_month = self.current.month if self.current else self.settings.get("month")
         self.busy = True
@@ -193,15 +230,15 @@ class AttendanceWindow:
             button.configure(state="disabled")
         self._clear_results()
 
-        def worker(paths):
+        def worker(paths, folder):
             try:
-                self.pending.put((load_inputs(*paths), ""))
+                self.pending.put((load_inputs(*paths, journal_folder=folder), ""))
             except WorkbookError as exc:
                 self.pending.put((None, str(exc)))
             except Exception:
                 self.pending.put((None, "入力を読み込めませんでした。Excelを保存し、対象の2ファイルを確認してください。"))
 
-        threading.Thread(target=worker, args=(tuple(self.paths),), daemon=True).start()
+        threading.Thread(target=worker, args=(tuple(self.paths), self.settings.get("journal_folder")), daemon=True).start()
         self.root.after(55, self._read_result, previous_month)
 
     def _read_result(self, previous_month):
@@ -244,7 +281,12 @@ class AttendanceWindow:
         count = len(self.current.review)
         self.tabs.tab(2, text=f"要確認 {count}件")
         coverage = self.current.dispatch_coverage
-        seen = f"出動記録 {coverage[0]:%m/%d}〜{coverage[-1]:%m/%d}" if coverage else "対象月の出動記録なし"
+        if coverage:
+            seen = f"出動Excel {coverage[0]:%m/%d}〜{coverage[-1]:%m/%d}"
+        elif self.inputs.dispatch.source_hash:
+            seen = "出動Excelに対象月の記録なし"
+        else:
+            seen = "保存済み日誌を使用"
         self.status.set(f"{seen}　｜　照合用・支給確定前")
         self.save_button.configure(state="normal")
         self.settings.update(dict(zip(("roster", "dispatch", "log"), self.paths)), month=month)

@@ -28,6 +28,7 @@ class Event:
     source: str
     duty_date: date | None = None
     awareness: datetime | None = None
+    vehicle: str = ""
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class Review:
     source: str
     message: str
     person: str = ""
+    station: str = ""
 
 
 @dataclass
@@ -71,9 +73,9 @@ def _chosen_people(people, known, station, day, source, review):
         if compact(name) in known:
             recognised.append(name)
         elif station:
-            review.append(Review(day, source, "勤務実績に同じ氏名がありません。", name))
+            review.append(Review(day, source, "勤務実績に同じ氏名がありません。", name, station))
     if not people and station:
-        review.append(Review(day, source, "出動の従事者が記録されていません。"))
+        review.append(Review(day, source, "出動の従事者が記録されていません。", station=station))
     return tuple(recognised)
 
 
@@ -94,16 +96,17 @@ def _times(book, day, row):
     return start.replace(tzinfo=JST), end.replace(tzinfo=JST), awareness.replace(tzinfo=JST) if awareness else None
 
 
-def _add_event(book, row, day, people, category, station, source, events, review):
+def _add_event(book, row, day, people, category, station, source, events, review, *, vehicle=""):
     if day is None:
-        review.append(Review(None, source, "覚知年月日を読み取れません。"))
+        review.append(Review(None, source, "覚知年月日を読み取れません。", station=station))
         return
     stamps = _times(book, day, row)
     if stamps is None:
-        review.append(Review(day, source, "出動・帰署時刻を確認してください。欠落、矛盾、または分未満の値があります。"))
+        review.append(Review(day, source, "出動・帰署時刻を確認してください。欠落、矛盾、または分未満の値があります。",
+                             station=station))
         return
     start, end, aware = stamps
-    events.append(Event(start, end, people, category, station, source, awareness=aware))
+    events.append(Event(start, end, people, category, station, source, awareness=aware, vehicle=vehicle))
 
 
 def _ambulance_events(book, known, events, review, days):
@@ -139,7 +142,7 @@ def _ambulance_events(book, known, events, review, days):
         people = _chosen_people(crews.get(key, {}).values(), known, station, day, source, review)
         if not all(key):
             if people or station:
-                review.append(Review(day, source, "事案キーを確認してください。"))
+                review.append(Review(day, source, "事案キーを確認してください。", station=station))
             continue
         signature = (day, *(row.get(column) for column in ("O", "P", "S", "AW", "AZ")))
         if key in seen:
@@ -160,7 +163,7 @@ def _ambulance_events(book, known, events, review, days):
         seen[key] = (signature, source, bool(people or station))
         if people or station:
             for cell in unresolved_crews.get(key, ()):
-                review.append(Review(day, cell, "隊員欄の数式エラー・保存値の欠落を確認してください。"))
+                review.append(Review(day, cell, "隊員欄の数式エラー・保存値の欠落を確認してください。", station=station))
         if not people:
             continue
         records.append((row, key, day, people, station, source))
@@ -177,7 +180,7 @@ def _ambulance_events(book, known, events, review, days):
             duplicate_people = preceding.get(prior, set())
             people = tuple(name for name in people if compact(name) not in duplicate_people)
         if people:
-            _add_event(book, row, day, people, "救急", station, source, events, review)
+            _add_event(book, row, day, people, "救急", station, source, events, review, vehicle=text_value(row.get("AW")))
     for key in crews.keys() - seen.keys():
         for person, name in crews[key].items():
             if person in known:
@@ -186,7 +189,7 @@ def _ambulance_events(book, known, events, review, days):
 
 def _fire_events(book, known, events, review, days):
     headers = {"A": "覚知年月日", "B": "出動種別", "C": "署所", "E": "分隊長名", "P": "出動時間", "S": "帰署時間"}
-    for number, row in _selected_rows(book, FIRE, headers, "O", *FIRE_PEOPLE):
+    for number, row in _selected_rows(book, FIRE, headers, "D", "O", *FIRE_PEOPLE):
         source = f"{FIRE}!{number}行"
         day = book.day(row.get("A"))
         if day:
@@ -198,10 +201,11 @@ def _fire_events(book, known, events, review, days):
         if people or station:
             for column in FIRE_PEOPLE:
                 if row.get(column) is UNAVAILABLE:
-                    review.append(Review(day, f"{FIRE}!{column}{number}", "隊員欄の数式エラー・保存値の欠落を確認してください。"))
+                    review.append(Review(day, f"{FIRE}!{column}{number}", "隊員欄の数式エラー・保存値の欠落を確認してください。",
+                                         station=station))
         if people:
             category = "支援" if "支援" in text_value(row.get("B")) else "消防"
-            _add_event(book, row, day, people, category, station, source, events, review)
+            _add_event(book, row, day, people, category, station, source, events, review, vehicle=text_value(row.get("D")))
 
 
 def read_dispatch(path, known):

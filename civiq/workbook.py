@@ -24,6 +24,20 @@ class WorkbookError(ValueError):
     """An input cannot be interpreted without changing the original."""
 
 
+def private_path(path):
+    """Resolve a user-selected location that cannot enter a Git checkout."""
+    resolved = Path(path).resolve()
+    checkout = Path(__file__).resolve().parents[1]
+    under_checkout = resolved.is_relative_to(checkout) or any(
+        (folder / ".git").exists() for folder in (resolved, *resolved.parents)
+    )
+    if under_checkout:
+        raise WorkbookError("CIVIQの実績や日誌はGitの作業フォルダの外に保存してください。")
+    if resolved.anchor.startswith("\\\\"):
+        raise WorkbookError("取扱いが許可されたローカルフォルダを選んでください。")
+    return resolved
+
+
 class Workbook:
     def __init__(self, path):
         self.path = Path(path)

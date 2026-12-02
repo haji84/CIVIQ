@@ -31,7 +31,7 @@ class Inputs:
     @property
     def suggested_month(self):
         recorded = {day.isoformat()[:7] for day in self.dispatch.days}
-        recorded.update(event.duty_date.isoformat()[:7] for event in self.log_events)
+        recorded.update((event.duty_date or event.start.date()).isoformat()[:7] for event in self.log_events)
         return max(set(self.months) & recorded, default=self.months[0])
 
 
@@ -69,14 +69,23 @@ class Monthly:
     dispatch_coverage: tuple
 
 
-def load_inputs(roster_path, dispatch_path, log_path=None):
+def load_inputs(roster_path, dispatch_path=None, log_path=None, journal_folder=None):
     roster = read_roster(roster_path)
-    dispatch = read_dispatch(dispatch_path, roster.people)
+    dispatch = Dispatch([], [], set(), "")
     logs = []
-    sources = [(Path(roster_path).name, roster.source_hash), (Path(dispatch_path).name, dispatch.source_hash)]
+    sources = [(Path(roster_path).name, roster.source_hash)]
+    if dispatch_path:
+        dispatch = read_dispatch(dispatch_path, roster.people)
+        sources.append((Path(dispatch_path).name, dispatch.source_hash))
     if log_path:
         logs, digest = read_duty_log(log_path)
         sources.append((Path(log_path).name, digest))
+    if journal_folder:
+        from .journal_store import DATABASE_NAME, JournalStore
+        saved, digest = JournalStore(journal_folder).monthly_events(include_imported=not dispatch_path)
+        logs.extend(saved)
+        if digest:
+            sources.append((DATABASE_NAME, digest))
     return Inputs(roster, dispatch, logs, tuple(sources))
 
 
@@ -233,8 +242,8 @@ def calculate_month(inputs, month):
     stop = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
     review = [item for item in inputs.dispatch.review if item.day is None or first <= item.day < stop]
     coverage = tuple(sorted(day for day in inputs.dispatch.days if first <= day < stop))
-    if not coverage:
-        review.append(Review(first, "夜間出動ブック", "対象月の出動データがありません。入力の対象月を確認してください。"))
+    if not coverage and inputs.dispatch.source_hash:
+        review.append(Review(first, "夜間出動ブック", "出動Excelに対象月の記録がありません。入力の対象月を確認してください。"))
     grouped = _group_events(inputs, first, stop, review)
     claims, people = defaultdict(list), defaultdict(list)
     details = []
